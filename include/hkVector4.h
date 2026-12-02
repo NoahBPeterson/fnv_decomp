@@ -11,6 +11,11 @@ extern "C" __m128 _mm_rcp_ps(__m128);
 extern "C" __m128 _mm_mul_ps(__m128, __m128);
 extern "C" __m128 _mm_sub_ps(__m128, __m128);
 extern "C" __m128 _mm_add_ps(__m128, __m128);
+#else   // declared only where no header has (a unit with its own __m128)
+__if_not_exists(_mm_rcp_ps) { extern "C" __m128 _mm_rcp_ps(__m128); }
+__if_not_exists(_mm_mul_ps) { extern "C" __m128 _mm_mul_ps(__m128, __m128); }
+__if_not_exists(_mm_sub_ps) { extern "C" __m128 _mm_sub_ps(__m128, __m128); }
+__if_not_exists(_mm_add_ps) { extern "C" __m128 _mm_add_ps(__m128, __m128); }
 #endif
 
 class hkTransform;
