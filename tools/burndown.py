@@ -318,7 +318,7 @@ def compile_cmd(unit, target, vc9, obj):
             "-fms-compatibility-version=15.00", "-fdelayed-template-parsing", "-nostdinc",
             "-isystem", compile_cmd._sse, "-isystem", compile_cmd._ri,
             "-isystem", os.path.join(vc9, "VC", "include"), "-isystem", os.path.join(sdk_dir(vc9), "Include"),
-            "-I" + os.path.join(ROOT, "include"), "-D_MT", "-w", "-fno-color-diagnostics", "-ferror-limit=100",
+            "-I" + os.path.join(ROOT, "include"), "-D_MT", "-w", "-Wno-error=address-of-temporary", "-fno-color-diagnostics", "-ferror-limit=100",
             "-x", "c" if src.endswith(".c") else "c++"]
     if any(f.startswith("/EHs") and "-" not in f for f in flags):
         args += ["-fexceptions", "-fcxx-exceptions"]
