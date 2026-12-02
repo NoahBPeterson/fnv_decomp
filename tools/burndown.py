@@ -291,13 +291,32 @@ def sdk_dir(vc9):
                 os.path.join(vc9, "SDK"))
 
 
+SSE_HEADERS = ("mmintrin.h", "xmmintrin.h", "emmintrin.h", "pmmintrin.h", "tmmintrin.h", "smmintrin.h",
+               "nmmintrin.h", "wmmintrin.h", "intrin.h")
+
+
+def sse_dir(vc9):
+    """A folder of links to VC9's SSE headers, searched before clang's own: the units were written against MSVC's
+    __m128 (a union with m128_f32 and the rest) and its _mm_* functions, which clang's headers define as vectors
+    and macros. Only the clang build looks here."""
+    d = os.path.join(ROOT, "obj", "burndown", "vc9_sse")
+    os.makedirs(d, exist_ok=True)
+    for h in SSE_HEADERS:
+        src, dst = os.path.join(vc9, "VC", "include", h), os.path.join(d, h)
+        if os.path.exists(src) and os.path.realpath(dst) != os.path.realpath(src):
+            if os.path.lexists(dst):
+                os.remove(dst)
+            os.symlink(src, dst)
+    return d
+
+
 def compile_cmd(unit, target, vc9, obj):
     cc = os.path.join(LLVM, "clang")
     src = os.path.join(ROOT, unit["source"])
     flags = unit.get("flags", [])
     args = [cc, "--target=%s-pc-windows-msvc" % target, "-fms-extensions", "-fms-compatibility",
             "-fms-compatibility-version=15.00", "-fdelayed-template-parsing", "-nostdinc",
-            "-isystem", compile_cmd._ri,
+            "-isystem", compile_cmd._sse, "-isystem", compile_cmd._ri,
             "-isystem", os.path.join(vc9, "VC", "include"), "-isystem", os.path.join(sdk_dir(vc9), "Include"),
             "-I" + os.path.join(ROOT, "include"), "-D_MT", "-w", "-fno-color-diagnostics", "-ferror-limit=100",
             "-x", "c" if src.endswith(".c") else "c++"]
@@ -475,6 +494,7 @@ def main():
                          h.get("staging_functions"), h.get("unmapped_functions")))
     if not a.static_only:
         vc9 = vc9_root(a.vc9)
+        compile_cmd._sse = sse_dir(vc9)
         compile_cmd._ri = subprocess.run([os.path.join(LLVM, "clang"), "-print-resource-dir"], capture_output=True,
                                          text=True).stdout.strip() + "/include"
         units, seen = [], set()
