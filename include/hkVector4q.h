@@ -3,10 +3,12 @@
 #include <xmmintrin.h>
 #include "hkVector4.h"
 
+#ifndef __clang__   // as in hkVector4.h
 extern "C" __m128 _mm_setr_ps(float, float, float, float);
 extern "C" __m128 _mm_setzero_ps(void);
 extern "C" __m128 _mm_set_ps1(float);
 extern "C" __m128 _mm_mul_ps(__m128, __m128);
+#endif
 
 class hkBool;
 class hkVector4Comparisonq;
