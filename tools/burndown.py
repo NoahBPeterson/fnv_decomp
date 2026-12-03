@@ -462,6 +462,9 @@ def link(units, objs, compiled, vc9, out_dir, jobs):
             rc, log = run_lld(["@" + alias_rsp, os.path.join(out_dir, "data_block.obj")])
     undef = sorted(set(re.findall(r"undefined symbol: (\S+)", log)))
     dups = sorted(set(re.findall(r"duplicate symbol: (.+)", log)))
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import data_block
+    shared = data_block.shared_addresses(units)
     missing_libs = sorted(set(re.findall(r"could not open '([^']+)'", log)))
     unres = undef if undef_raw else [n for n in undefined if n not in defined and n not in alias]
     groups, samples, owners = collections.Counter(), collections.defaultdict(list), collections.Counter()
@@ -495,6 +498,8 @@ def link(units, objs, compiled, vc9, out_dir, jobs):
     return {"links": rc == 0, "seconds": round(time.time() - t0), "objects": len(objs),
             "lld_undefined_before_aliases": len(undef_raw), "aliases": len(alias), "aliases_dropped": dropped,
             "lld_undefined_after_aliases": len(undef_aliased), "data_block": block,
+            "data_addresses": shared[0], "data_addresses_with_several_names": shared[1],
+            "names_at_shared_data_addresses": shared[2],
             "lld_undefined": len(undef), "lld_duplicates": len(dups), "missing_libs": missing_libs,
             "lld_other_errors": max(0, len(re.findall(r"error: ", log)) - len(undef)),
             "unresolved_names": len(unres), "by_owner": dict(groups.most_common()),
@@ -573,6 +578,8 @@ def main():
                          L["data_block"].get("labels", 0), L["lld_duplicates"], L["lld_other_errors"]))
                 for k, v in L["by_owner"].items():
                     print("  %6d  %s" % (v, k))
+                print("  data: %d of %d addresses have several names (%d names): one definition each, later"
+                      % (L["data_addresses_with_several_names"], L["data_addresses"], L["names_at_shared_data_addresses"]))
     if a.no_record or a.only:
         return
     try:

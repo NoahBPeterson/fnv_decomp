@@ -38,6 +38,18 @@ def data_names(units):
             if len(v) == 1 and next(iter(v)) >= DATA_START and next(iter(v)) not in starts}
 
 
+def shared_addresses(units):
+    """data addresses that several names reach: once the data is defined in source these must become one definition
+    (one name, one type, one header), or the names would be separate storage. Returns (addresses with data names,
+    addresses with more than one name, names at those addresses)"""
+    by = collections.defaultdict(set)
+    for n, a in data_names(units).items():
+        if not n.startswith("__imp_"):
+            by[a].add(n)
+    multi = [v for v in by.values() if len(v) > 1]
+    return len(by), len(multi), sum(len(v) for v in multi)
+
+
 def read_image(path, lo, hi):
     """the bytes of [lo, hi) as the loader maps them: section contents, zeros for .bss and gaps"""
     b = open(path, "rb").read()
