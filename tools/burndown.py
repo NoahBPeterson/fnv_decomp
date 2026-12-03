@@ -26,9 +26,10 @@ compilable (clang, MSVC ABI, the VC9 SP1 headers and Windows SDK the game was bu
   64-bit blockers counted in the source as well: layout asserts, __asm blocks, int fields named m_p*
 
 linkable   (i686 objects that compiled, lld-link against the VC9 libcmt and the SDK import libraries)
-  the undefined and duplicate symbols, the unresolved names classified through build/units.json's symbol map: a
-  function another unit defines under a different name (needs an alias), a function in a unit that does not compile
-  yet, data that lives only in the executable, Win32/D3D imports, code no unit covers (CRT, thunks), or unknown.
+  linked twice: as the objects are, then with an /alternatename alias for every undefined name whose address
+  (build/units.json's symbol map) another object defines under its own name. What is still undefined is classified:
+  a function in a unit that does not compile yet, data that lives only in the executable, Win32/D3D imports, code
+  no unit covers (CRT, thunks), or unknown.
 
     tools/burndown.py --static-only [--history]        counters only (seconds; --history: one point per day of main)
     tools/burndown.py [--jobs 6] [--note TEXT]         everything, appended to docs/burndown.json
@@ -394,9 +395,10 @@ def symbol_map(units):
 
 
 def link(units, objs, compiled, vc9, out_dir, jobs):
-    """lld-link the objects; classify what is undefined"""
+    """lld-link the objects twice: as they are, then with an alias for every undefined name whose address (in
+    build/units.json) an object defines under another name; classify what is still undefined"""
     lld = shutil.which("lld-link") or "/opt/homebrew/bin/lld-link"
-    rsp = os.path.join(out_dir, "link.rsp")
+    rsp, alias_rsp = os.path.join(out_dir, "link.rsp"), os.path.join(out_dir, "alias.rsp")
     with open(rsp, "w") as f:
         f.write("\n".join('"%s"' % o for o in objs))
     libs = ["libcmt.lib", "oldnames.lib", "kernel32.lib", "user32.lib", "gdi32.lib", "advapi32.lib", "shell32.lib",
@@ -406,30 +408,51 @@ def link(units, objs, compiled, vc9, out_dir, jobs):
     libdirs = [os.path.join(vc9, "VC", "lib"), os.path.join(sdk_dir(vc9), "Lib")]
     have = {f.lower() for d in libdirs for f in os.listdir(d)}
     libs = [l for l in libs if l.lower() in have]
+
+    def run_lld(extra):
+        r = subprocess.run([lld, "/demangle:no", "/nologo", "/machine:x86", "/subsystem:windows", "/errorlimit:0",
+                            "/safeseh:no", "/force:multiple", "/libpath:" + libdirs[0], "/libpath:" + libdirs[1],
+                            "/out:" + os.path.join(out_dir, "fnv.exe"), "@" + rsp] + extra + libs,
+                           capture_output=True, text=True, errors="replace")
+        return r.returncode, r.stdout + r.stderr
+
     t0 = time.time()
-    r = subprocess.run([lld, "/demangle:no", "/nologo", "/machine:x86", "/subsystem:windows", "/errorlimit:0", "/safeseh:no", "/force:multiple",
-                        "/libpath:" + libdirs[0], "/libpath:" + libdirs[1],
-                        "/out:" + os.path.join(out_dir, "fnv.exe"), "@" + rsp] + libs,
-                       capture_output=True, text=True, errors="replace")
-    log = r.stdout + r.stderr
-    undef = sorted(set(re.findall(r"undefined symbol: (\S+)", log)))
-    dups = sorted(set(re.findall(r"duplicate symbol: (.+)", log)))
-    missing_libs = sorted(set(re.findall(r"could not open '([^']+)'", log)))
-    # lld prints demangled names; ask for the raw ones through llvm-nm so the map (MSVC decorated) applies
+    _rc, log = run_lld([])
+    undef_raw = set(re.findall(r"undefined symbol: (\S+)", log))
+    # what the objects define (llvm-nm, MSVC-decorated names, so the map applies)
     nm = os.path.join(LLVM, "llvm-nm")
-    defined, undefined = set(), collections.Counter()
+    defined, undefined = set(), set()
     for k in range(0, len(objs), 400):
         o = subprocess.run([nm, "-g", "-P", "--no-sort"] + objs[k:k + 400], capture_output=True, text=True,
                            errors="replace").stdout
         for line in o.splitlines():
             parts = line.split()
             if len(parts) >= 2 and not line.endswith(":"):
-                (undefined.__setitem__(parts[0], undefined[parts[0]] + 1) if parts[1] == "U" else defined.add(parts[0]))
-    # what lld still lacks after the CRT and import libraries; the objects' own inventory if lld stopped earlier
-    unres = undef if undef else [n for n in undefined if n not in defined]
+                (undefined if parts[1] == "U" else defined).add(parts[0])
     names, starts = symbol_map(units)
-    groups = collections.Counter()
-    samples = collections.defaultdict(list)
+    # aliases: each unit names what it calls locally; the map gives the name's address, and another object may
+    # define that address under its own name. /alternatename points the undefined name at it.
+    at = collections.defaultdict(list)
+    for n, a in names.items():
+        if n in defined:
+            at[a].append(n)
+    alias = {n: min(at[names[n]]) for n in (undef_raw or undefined - defined) if n in names and at.get(names[n])}
+    dropped = 0
+    while True:
+        with open(alias_rsp, "w") as f:
+            f.write("\n".join('"/alternatename:%s=%s"' % kv for kv in sorted(alias.items())))
+        rc, log = run_lld(["@" + alias_rsp])
+        c = re.findall(r"/alternatename: conflicts: ([^=\s]+)=", log)   # the objects already alias the name
+        if not c or dropped > 200:
+            break
+        for n in c:
+            alias.pop(n, None)
+            dropped += 1
+    undef = sorted(set(re.findall(r"undefined symbol: (\S+)", log)))
+    dups = sorted(set(re.findall(r"duplicate symbol: (.+)", log)))
+    missing_libs = sorted(set(re.findall(r"could not open '([^']+)'", log)))
+    unres = undef if undef_raw else [n for n in undefined if n not in defined and n not in alias]
+    groups, samples, owners = collections.Counter(), collections.defaultdict(list), collections.Counter()
     for n in unres:
         bare = n[6:] if n.startswith("__imp_") else n
         if n.startswith("__imp_"):
@@ -437,8 +460,11 @@ def link(units, objs, compiled, vc9, out_dir, jobs):
         elif n in names:
             a = names[n]
             if a in starts:
-                g = ("function in a unit that does not compile yet" if starts[a] not in compiled
-                     else "function another unit defines under its own name (needs an alias)")
+                if starts[a] in compiled:
+                    g = "function in a unit that compiles, not emitted (inline, template)"
+                else:
+                    g = "function in a unit that does not compile yet"
+                    owners[starts[a]] += 1
             elif a >= DATA_START:
                 g = "data that lives only in the executable (globals, vtables, strings)"
             else:
@@ -454,10 +480,12 @@ def link(units, objs, compiled, vc9, out_dir, jobs):
         groups[g] += 1
         if len(samples[g]) < 8:
             samples[g].append(n)
-    return {"links": r.returncode == 0, "seconds": round(time.time() - t0), "objects": len(objs),
+    return {"links": rc == 0, "seconds": round(time.time() - t0), "objects": len(objs),
+            "lld_undefined_before_aliases": len(undef_raw), "aliases": len(alias), "aliases_dropped": dropped,
             "lld_undefined": len(undef), "lld_duplicates": len(dups), "missing_libs": missing_libs,
             "lld_other_errors": max(0, len(re.findall(r"error: ", log)) - len(undef)),
             "unresolved_names": len(unres), "by_owner": dict(groups.most_common()),
+            "failing_units_by_names_owned": owners.most_common(25),
             "samples": {k: v for k, v in samples.items()}, "duplicates_sample": dups[:12]}
 
 
@@ -525,9 +553,9 @@ def main():
                 objs = sorted(os.path.join(objdir, f) for f in os.listdir(objdir) if f.endswith(".obj"))
                 entry["link"] = link(all_units, objs, compiled, vc9, os.path.join(ROOT, "obj", "burndown"), a.jobs)
                 L = entry["link"]
-                print("\nlink (i686, %d objects): %s; lld: %d undefined, %d duplicate, %d other; %d unresolved names"
-                      % (L["objects"], "LINKS" if L["links"] else "FAILS", L["lld_undefined"], L["lld_duplicates"],
-                         L["lld_other_errors"], L["unresolved_names"]))
+                print("\nlink (i686, %d objects): %s; lld: %d undefined, %d with %d aliases; %d duplicate, %d other"
+                      % (L["objects"], "LINKS" if L["links"] else "FAILS", L["lld_undefined_before_aliases"],
+                         L["lld_undefined"], L["aliases"], L["lld_duplicates"], L["lld_other_errors"]))
                 for k, v in L["by_owner"].items():
                     print("  %6d  %s" % (v, k))
     if a.no_record or a.only:
