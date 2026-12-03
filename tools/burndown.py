@@ -29,7 +29,8 @@ linkable   (i686 objects that compiled, lld-link against the VC9 libcmt and the 
   linked twice: as the objects are, then with an /alternatename alias for every undefined name whose address
   (build/units.json's symbol map) another object defines under its own name. What is still undefined is classified:
   a function in a unit that does not compile yet, data that lives only in the executable, Win32/D3D imports, code
-  no unit covers (CRT, thunks), or unknown.
+  no unit covers (CRT, thunks), or unknown. A third link adds the data that lives only in the executable as one block
+  at its original layout (tools/data_block.py: zero-filled, or copied from your executable when FNV_IMAGE names it).
 
     tools/burndown.py --static-only [--history]        counters only (seconds; --history: one point per day of main)
     tools/burndown.py [--jobs 6] [--note TEXT]         everything, appended to docs/burndown.json
@@ -448,6 +449,17 @@ def link(units, objs, compiled, vc9, out_dir, jobs):
         for n in c:
             alias.pop(n, None)
             dropped += 1
+    undef_aliased = set(re.findall(r"undefined symbol: (\S+)", log))
+    # third link: the data that lives only in the executable, as one block at its original layout (tools/data_block.py;
+    # zero-filled unless FNV_IMAGE names your executable)
+    block = {}
+    if undef_aliased:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import data_block
+        block = data_block.build(data_block.data_names(units), sorted(undef_aliased), defined,
+                                 os.path.join(out_dir, "data_block"), os.environ.get("FNV_IMAGE"))
+        if block["labels"]:
+            rc, log = run_lld(["@" + alias_rsp, os.path.join(out_dir, "data_block.obj")])
     undef = sorted(set(re.findall(r"undefined symbol: (\S+)", log)))
     dups = sorted(set(re.findall(r"duplicate symbol: (.+)", log)))
     missing_libs = sorted(set(re.findall(r"could not open '([^']+)'", log)))
@@ -482,6 +494,7 @@ def link(units, objs, compiled, vc9, out_dir, jobs):
             samples[g].append(n)
     return {"links": rc == 0, "seconds": round(time.time() - t0), "objects": len(objs),
             "lld_undefined_before_aliases": len(undef_raw), "aliases": len(alias), "aliases_dropped": dropped,
+            "lld_undefined_after_aliases": len(undef_aliased), "data_block": block,
             "lld_undefined": len(undef), "lld_duplicates": len(dups), "missing_libs": missing_libs,
             "lld_other_errors": max(0, len(re.findall(r"error: ", log)) - len(undef)),
             "unresolved_names": len(unres), "by_owner": dict(groups.most_common()),
@@ -553,9 +566,11 @@ def main():
                 objs = sorted(os.path.join(objdir, f) for f in os.listdir(objdir) if f.endswith(".obj"))
                 entry["link"] = link(all_units, objs, compiled, vc9, os.path.join(ROOT, "obj", "burndown"), a.jobs)
                 L = entry["link"]
-                print("\nlink (i686, %d objects): %s; lld: %d undefined, %d with %d aliases; %d duplicate, %d other"
+                print("\nlink (i686, %d objects): %s; lld: %d undefined, %d with %d aliases, %d with the data block "
+                      "(%d labels); %d duplicate, %d other"
                       % (L["objects"], "LINKS" if L["links"] else "FAILS", L["lld_undefined_before_aliases"],
-                         L["lld_undefined"], L["aliases"], L["lld_duplicates"], L["lld_other_errors"]))
+                         L["lld_undefined_after_aliases"], L["aliases"], L["lld_undefined"],
+                         L["data_block"].get("labels", 0), L["lld_duplicates"], L["lld_other_errors"]))
                 for k, v in L["by_owner"].items():
                     print("  %6d  %s" % (v, k))
     if a.no_record or a.only:
